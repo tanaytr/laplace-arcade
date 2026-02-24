@@ -15,7 +15,7 @@ import PoleZeroPlot from './components/PoleZeroPlot';
 import CraftFinance from './components/CraftFinance';
 
 // ============================================================
-// MUSIC ENGINE — taken from network simulator (piano+chord+string)
+// MUSIC ENGINE — full piano+chord+string multi-oscillator
 // ============================================================
 const TEMPO = 80;
 const BEAT = 60 / TEMPO;
@@ -25,6 +25,15 @@ const SIXTEENTH = BEAT / 4;
 type MusicTheme = 'fur_elise' | 'harry_potter' | 'interstellar' | 'f1_theme' | 'oppenheimer' | 'jupiter_40';
 
 interface MusicNote { notes: string[]; duration: number; }
+
+const THEME_META: Record<MusicTheme, { label: string; emoji: string; desc: string; color: string }> = {
+  fur_elise:    { label: 'Für Elise',      emoji: '🎹', desc: 'Beethoven — Delicate & Melancholic',   color: '#FF006E' },
+  harry_potter: { label: 'Harry Potter',   emoji: '⚡', desc: 'John Williams — Magical & Epic',       color: '#8338EC' },
+  interstellar: { label: 'Interstellar',   emoji: '🌌', desc: 'Hans Zimmer — Cosmic & Cinematic',     color: '#3A86FF' },
+  f1_theme:     { label: 'F1 Theme',       emoji: '🏎',  desc: 'Brian Tyler — Pulse & Adrenaline',    color: '#FF006E' },
+  oppenheimer:  { label: 'Oppenheimer',    emoji: '☢️',  desc: 'Ludwig Göransson — Tension & Dread',  color: '#FFBE0B' },
+  jupiter_40:   { label: 'Jupiter Op.40',  emoji: '🪐', desc: 'Mozart — Grand & Triumphant',          color: '#06FFA5' },
+};
 
 const MUSIC_SEQUENCES: Record<MusicTheme, MusicNote[]> = {
   fur_elise: [
@@ -113,7 +122,6 @@ const MUSIC_SEQUENCES: Record<MusicTheme, MusicNote[]> = {
   ],
 };
 
-// Full note-to-frequency map from network simulator
 const NOTE_TO_FREQ: Record<string, number> = {
   'A2': 110.00, 'A#2': 116.54, 'B2': 123.47, 'C3': 130.81, 'D3': 146.83,
   'D#3': 155.56, 'E3': 164.81, 'F3': 174.61, 'G3': 196.00, 'G#3': 207.65,
@@ -126,17 +134,22 @@ const NOTE_TO_FREQ: Record<string, number> = {
   'F2': 87.31,
 };
 
+// ============================================================
+// MUSIC ENGINE HOOK
+// ============================================================
 function useMusicEngine() {
   const ctxRef = useRef<AudioContext | null>(null);
   const bgmGainRef = useRef<GainNode | null>(null);
   const sfxGainRef = useRef<GainNode | null>(null);
   const schedulerTimerRef = useRef<number | null>(null);
   const audioInitializedRef = useRef(false);
+  const currentThemeRef = useRef<MusicTheme>('oppenheimer');
+  const mutedRef = useRef<boolean>(false);
 
-  const initAudio = useCallback(() => {
-    if (audioInitializedRef.current) return;
+  const initAudio = useCallback((): boolean => {
+    if (audioInitializedRef.current) return true;
     const AC = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AC) return;
+    if (!AC) return false;
     const ctx = new AC();
     if (ctx.state === 'suspended') ctx.resume();
     const bgmGain = ctx.createGain();
@@ -149,88 +162,90 @@ function useMusicEngine() {
     bgmGainRef.current = bgmGain;
     sfxGainRef.current = sfxGain;
     audioInitializedRef.current = true;
+    return true;
   }, []);
 
-  // Play notes with the full multi-oscillator engine from network simulator
-  const playMusicTheme = useCallback((theme: MusicTheme, muted: boolean) => {
+  const startScheduler = useCallback((theme: MusicTheme) => {
     const ctx = ctxRef.current;
     const bgmGain = bgmGainRef.current;
     if (!ctx || !bgmGain) return;
-    if (schedulerTimerRef.current) clearTimeout(schedulerTimerRef.current);
 
+    // Clear any existing scheduler
+    if (schedulerTimerRef.current) {
+      clearTimeout(schedulerTimerRef.current);
+      schedulerTimerRef.current = null;
+    }
+
+    // Fade out, then start new theme
     bgmGain.gain.setTargetAtTime(0, ctx.currentTime, 0.1);
 
-    setTimeout(() => {
+    const launchAfterFade = () => {
       if (!ctxRef.current || !bgmGainRef.current) return;
       const c = ctxRef.current;
       const bg = bgmGainRef.current;
-      bg.gain.setTargetAtTime(muted ? 0 : 0.4, c.currentTime, 0.5);
+      // Only ramp up if not muted
+      bg.gain.setTargetAtTime(mutedRef.current ? 0 : 0.4, c.currentTime, 0.5);
 
       const musicSequence = MUSIC_SEQUENCES[theme];
 
       const playNotes = (freqs: number[], time: number) => {
         const numNotes = freqs.length;
         if (numNotes === 0) return;
-        const maxGain = 0.5;
-        const noteGain = maxGain / Math.sqrt(numNotes);
+        const noteGain = 0.5 / Math.sqrt(numNotes);
         freqs.forEach(freq => {
           if (freq === 0) return;
-          const osc = c.createOscillator();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq, time);
+          // Three oscillators: sine (fundamental) + triangle (2x) + sawtooth (3x)
+          const osc  = c.createOscillator(); osc.type  = 'sine';     osc.frequency.setValueAtTime(freq,     time);
+          const osc2 = c.createOscillator(); osc2.type = 'triangle'; osc2.frequency.setValueAtTime(freq * 2, time);
+          const osc3 = c.createOscillator(); osc3.type = 'sawtooth'; osc3.frequency.setValueAtTime(freq * 3, time);
 
-          const osc2 = c.createOscillator();
-          osc2.type = 'triangle';
-          osc2.frequency.setValueAtTime(freq * 2, time);
+          const osc2g = c.createGain(); osc2g.gain.value = 0.3;
+          const osc3g = c.createGain(); osc3g.gain.value = 0.1;
 
-          const osc3 = c.createOscillator();
-          osc3.type = 'sawtooth';
-          osc3.frequency.setValueAtTime(freq * 3, time);
+          const env = c.createGain(); env.connect(bg);
+          env.gain.setValueAtTime(0, time);
+          env.gain.linearRampToValueAtTime(noteGain, time + 0.05);
+          env.gain.setTargetAtTime(noteGain * 0.4, time + 0.05, 0.2);
+          env.gain.setTargetAtTime(0.0001, time + 0.25, 1.5);
 
-          const osc2Gain = c.createGain();
-          osc2Gain.gain.value = 0.3;
-          const osc3Gain = c.createGain();
-          osc3Gain.gain.value = 0.1;
+          osc.connect(env);
+          osc2.connect(osc2g); osc2g.connect(env);
+          osc3.connect(osc3g); osc3g.connect(env);
 
-          const envelope = c.createGain();
-          envelope.connect(bg);
-          envelope.gain.setValueAtTime(0, time);
-          envelope.gain.linearRampToValueAtTime(noteGain, time + 0.05);
-          envelope.gain.setTargetAtTime(noteGain * 0.4, time + 0.05, 0.2);
-          envelope.gain.setTargetAtTime(0.0001, time + 0.25, 1.5);
-
-          osc.connect(envelope);
-          osc2.connect(osc2Gain);
-          osc2Gain.connect(envelope);
-          osc3.connect(osc3Gain);
-          osc3Gain.connect(envelope);
-
-          const stopTime = time + 3;
+          const stop = time + 3;
           osc.start(time); osc2.start(time); osc3.start(time);
-          osc.stop(stopTime); osc2.stop(stopTime); osc3.stop(stopTime);
+          osc.stop(stop);  osc2.stop(stop);  osc3.stop(stop);
         });
       };
 
-      let noteIndex = 0;
-      let nextNoteTime = c.currentTime;
+      let noteIdx = 0;
+      let nextTime = c.currentTime + 0.05;
 
-      const scheduler = () => {
+      const tick = () => {
         if (!ctxRef.current) return;
-        const now = ctxRef.current.currentTime;
-        while (nextNoteTime < now + 0.2) {
-          const item = musicSequence[noteIndex];
-          const freqs = item.notes.map(n => NOTE_TO_FREQ[n] || 0);
-          playNotes(freqs, nextNoteTime);
-          nextNoteTime += item.duration;
-          noteIndex = (noteIndex + 1) % musicSequence.length;
+        while (nextTime < ctxRef.current.currentTime + 0.25) {
+          const item = musicSequence[noteIdx];
+          playNotes(item.notes.map(n => NOTE_TO_FREQ[n] || 0), nextTime);
+          nextTime += item.duration;
+          noteIdx = (noteIdx + 1) % musicSequence.length;
         }
-        schedulerTimerRef.current = window.setTimeout(scheduler, 100);
+        schedulerTimerRef.current = window.setTimeout(tick, 80);
       };
-      scheduler();
-    }, 200);
+      tick();
+    };
+
+    // Small delay to allow fade-out
+    setTimeout(launchAfterFade, 220);
   }, []);
 
+  // Play a theme — can be called any time after initAudio
+  const playTheme = useCallback((theme: MusicTheme) => {
+    currentThemeRef.current = theme;
+    startScheduler(theme);
+  }, [startScheduler]);
+
   const setMuted = useCallback((muted: boolean) => {
+    mutedRef.current = muted;
     const ctx = ctxRef.current;
     const bg = bgmGainRef.current;
     if (!ctx || !bg) return;
@@ -248,13 +263,11 @@ function useMusicEngine() {
     osc.frequency.value = freq;
     g.gain.setValueAtTime(vol, ctx.currentTime);
     g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
-    osc.connect(g);
-    g.connect(sfxGain);
-    osc.start();
-    osc.stop(ctx.currentTime + dur);
+    osc.connect(g); g.connect(sfxGain);
+    osc.start(); osc.stop(ctx.currentTime + dur);
   }, []);
 
-  return { initAudio, playMusicTheme, setMuted, playSfx };
+  return { initAudio, playTheme, setMuted, playSfx, currentThemeRef };
 }
 
 // ============================================================
@@ -265,72 +278,28 @@ let cbCounter = 0;
 
 const Callbox: React.FC<{ item: CallboxItem; onClose: (id: number) => void }> = ({ item, onClose }) => (
   <div style={{
-    background: 'rgba(0,0,0,0.93)',
-    border: `2px solid ${item.color}`,
-    boxShadow: `0 0 12px ${item.color}44`,
-    padding: '9px 34px 9px 12px',
-    maxWidth: 290,
-    fontFamily: "'JetBrains Mono', monospace",
-    fontSize: '0.72rem',
-    color: '#e0e0f0',
-    lineHeight: 1.6,
-    position: 'relative',
-    marginBottom: 8,
-    animation: 'cbIn 0.3s ease',
+    background: 'rgba(0,0,0,0.93)', border: `2px solid ${item.color}`,
+    boxShadow: `0 0 12px ${item.color}44`, padding: '9px 34px 9px 12px', maxWidth: 290,
+    fontFamily: "'JetBrains Mono', monospace", fontSize: '0.72rem', color: '#e0e0f0',
+    lineHeight: 1.6, position: 'relative', marginBottom: 8, animation: 'cbIn 0.3s ease',
   }}>
-    <button onClick={() => onClose(item.id)} style={{
-      position: 'absolute', top: 4, right: 6,
-      background: 'none', border: 'none', color: item.color,
-      cursor: 'pointer', fontSize: '0.7rem', lineHeight: 1,
-    }}>✕</button>
+    <button onClick={() => onClose(item.id)} style={{ position: 'absolute', top: 4, right: 6, background: 'none', border: 'none', color: item.color, cursor: 'pointer', fontSize: '0.7rem' }}>✕</button>
     <span style={{ color: item.color, fontFamily: "'Press Start 2P', cursive", fontSize: '0.48rem' }}>SYS // </span>
     {item.text}
   </div>
 );
 
 const CallboxContainer: React.FC<{ items: CallboxItem[]; onClose: (id: number) => void }> = ({ items, onClose }) => (
-  <div style={{
-    position: 'fixed', bottom: 80, right: 16, zIndex: 200,
-    display: 'flex', flexDirection: 'column-reverse', alignItems: 'flex-end', pointerEvents: 'none',
-  }}>
-    {items.map(item => (
-      <div key={item.id} style={{ pointerEvents: 'all' }}>
-        <Callbox item={item} onClose={onClose} />
-      </div>
-    ))}
+  <div style={{ position: 'fixed', bottom: 80, right: 16, zIndex: 200, display: 'flex', flexDirection: 'column-reverse', alignItems: 'flex-end', pointerEvents: 'none' }}>
+    {items.map(item => <div key={item.id} style={{ pointerEvents: 'all' }}><Callbox item={item} onClose={onClose} /></div>)}
   </div>
 );
 
 // ============================================================
-// ICON-ONLY MUTE BUTTON
-// ============================================================
-const MuteBtn: React.FC<{ muted: boolean; onToggle: () => void; style?: React.CSSProperties }> = ({ muted, onToggle, style }) => (
-  <button onClick={onToggle} style={{
-    background: 'rgba(0,0,0,0.85)',
-    border: `2px solid ${muted ? '#444' : '#06FFA5'}`,
-    color: muted ? '#555' : '#06FFA5',
-    width: 36,
-    height: 36,
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-    cursor: 'pointer',
-    boxShadow: muted ? 'none' : '0 0 8px #06FFA544',
-    transition: 'all 0.2s',
-    flexShrink: 0,
-    ...style,
-  }}>
-    {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-  </button>
-);
-
-// ============================================================
-// TETRIS-STYLED PANEL OVERLAY (animated in/out)
+// TETRIS-STYLED PANEL OVERLAY
 // ============================================================
 const TetrisOverlay: React.FC<{
-  open: boolean;
-  onClose: () => void;
-  title: string;
-  children: React.ReactNode;
-  accentColor?: string;
+  open: boolean; onClose: () => void; title: string; children: React.ReactNode; accentColor?: string;
 }> = ({ open, onClose, title, children, accentColor = '#8338EC' }) => {
   const [visible, setVisible] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -351,80 +320,159 @@ const TetrisOverlay: React.FC<{
   return (
     <div style={{
       position: 'fixed', inset: 0, zIndex: 500,
-      background: `rgba(0,0,0,${visible ? 0.92 : 0})`,
-      backdropFilter: 'blur(8px)',
-      transition: 'background 0.4s ease',
+      background: `rgba(0,0,0,${visible ? 0.94 : 0})`,
+      backdropFilter: 'blur(10px)', transition: 'background 0.4s ease',
       display: 'flex', flexDirection: 'column',
     }}>
-      {/* CRT scanlines */}
       <div style={{ position: 'absolute', inset: 0, background: 'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.04) 2px, rgba(0,0,0,0.04) 4px)', pointerEvents: 'none', zIndex: 0 }} />
-      {/* Tetris border blocks top */}
-      <div style={{
-        display: 'flex', gap: 4, padding: '8px 16px',
-        transform: `translateY(${visible ? 0 : -60}px)`,
-        transition: 'transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275)',
-        flexShrink: 0, zIndex: 1,
-      }}>
-        {Array.from({ length: 24 }).map((_, i) => (
-          <div key={i} style={{
-            width: 18, height: 18,
-            background: [accentColor, '#FF006E', '#FFBE0B', '#06FFA5', '#3A86FF'][i % 5],
-            opacity: 0.4 + (i % 3) * 0.2,
-            boxShadow: `inset -3px -3px 0 rgba(0,0,0,0.5), inset 3px 3px 0 rgba(255,255,255,0.2)`,
-            flexShrink: 0,
-          }} />
+
+      {/* Top tetris blocks */}
+      <div style={{ display: 'flex', gap: 4, padding: '8px 16px', transform: `translateY(${visible ? 0 : -60}px)`, transition: 'transform 0.4s cubic-bezier(0.175,0.885,0.32,1.275)', flexShrink: 0, zIndex: 1 }}>
+        {Array.from({ length: 28 }).map((_, i) => (
+          <div key={i} style={{ width: 18, height: 18, background: [accentColor, '#FF006E', '#FFBE0B', '#06FFA5', '#3A86FF'][i % 5], opacity: 0.35 + (i % 3) * 0.2, boxShadow: 'inset -3px -3px 0 rgba(0,0,0,0.5), inset 3px 3px 0 rgba(255,255,255,0.2)', flexShrink: 0 }} />
         ))}
       </div>
 
       {/* Header */}
-      <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '12px 24px',
-        borderBottom: `3px solid ${accentColor}`,
-        background: 'rgba(0,0,0,0.8)',
-        transform: `translateY(${visible ? 0 : -40}px)`,
-        transition: 'transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) 0.05s',
-        flexShrink: 0, zIndex: 1,
-      }}>
-        <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.9rem', color: accentColor, textShadow: `0 0 10px ${accentColor}`, letterSpacing: 4 }}>
-          {title}
-        </div>
-        <button onClick={onClose} style={{
-          background: 'none', border: `2px solid ${accentColor}`, color: accentColor,
-          width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center',
-          cursor: 'pointer', fontFamily: "'Press Start 2P', cursive", fontSize: '0.7rem',
-          boxShadow: `0 0 8px ${accentColor}44`,
-          transition: 'all 0.15s',
-        }}>✕</button>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 24px', borderBottom: `3px solid ${accentColor}`, background: 'rgba(0,0,0,0.85)', transform: `translateY(${visible ? 0 : -40}px)`, transition: 'transform 0.4s cubic-bezier(0.175,0.885,0.32,1.275) 0.05s', flexShrink: 0, zIndex: 1 }}>
+        <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.9rem', color: accentColor, textShadow: `0 0 10px ${accentColor}`, letterSpacing: 4 }}>{title}</div>
+        <button onClick={onClose} style={{ background: 'none', border: `2px solid ${accentColor}`, color: accentColor, width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: `0 0 8px ${accentColor}44`, transition: 'all 0.15s' }}>✕</button>
       </div>
 
       {/* Content */}
-      <div style={{
-        flex: 1, overflow: 'auto',
-        transform: `translateY(${visible ? 0 : 30}px)`,
-        opacity: visible ? 1 : 0,
-        transition: 'transform 0.4s ease 0.1s, opacity 0.4s ease 0.1s',
-        zIndex: 1,
-      }}>
+      <div style={{ flex: 1, overflow: 'auto', transform: `translateY(${visible ? 0 : 30}px)`, opacity: visible ? 1 : 0, transition: 'transform 0.4s ease 0.1s, opacity 0.4s ease 0.1s', zIndex: 1 }}>
         {children}
       </div>
 
-      {/* Tetris border blocks bottom */}
-      <div style={{
-        display: 'flex', gap: 4, padding: '8px 16px', justifyContent: 'flex-end',
-        transform: `translateY(${visible ? 0 : 60}px)`,
-        transition: 'transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275)',
-        flexShrink: 0, zIndex: 1,
-      }}>
-        {Array.from({ length: 24 }).map((_, i) => (
+      {/* Bottom tetris blocks */}
+      <div style={{ display: 'flex', gap: 4, padding: '8px 16px', justifyContent: 'flex-end', transform: `translateY(${visible ? 0 : 60}px)`, transition: 'transform 0.4s cubic-bezier(0.175,0.885,0.32,1.275)', flexShrink: 0, zIndex: 1 }}>
+        {Array.from({ length: 28 }).map((_, i) => (
+          <div key={i} style={{ width: 18, height: 18, background: ['#3A86FF', '#06FFA5', '#FFBE0B', '#FF006E', accentColor][i % 5], opacity: 0.35 + ((27 - i) % 3) * 0.2, boxShadow: 'inset -3px -3px 0 rgba(0,0,0,0.5), inset 3px 3px 0 rgba(255,255,255,0.2)', flexShrink: 0 }} />
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ============================================================
+// MUSIC ENGINE PANEL CONTENT
+// ============================================================
+const MusicEnginePanel: React.FC<{
+  currentTheme: MusicTheme;
+  bgmMuted: boolean;
+  onSelectTheme: (t: MusicTheme) => void;
+  onToggleMute: () => void;
+}> = ({ currentTheme, bgmMuted, onSelectTheme, onToggleMute }) => {
+  const [bars, setBars] = useState<number[]>(Array(16).fill(4));
+
+  // Animate visualizer bars when not muted
+  useEffect(() => {
+    if (bgmMuted) {
+      setBars(Array(16).fill(2));
+      return;
+    }
+    const interval = setInterval(() => {
+      setBars(prev => prev.map((_, i) => {
+        const base = [8, 14, 10, 18, 12, 20, 9, 16, 11, 15, 13, 19, 7, 17, 10, 14][i];
+        return Math.max(2, Math.min(32, base + Math.floor(Math.random() * 10 - 5)));
+      }));
+    }, 120);
+    return () => clearInterval(interval);
+  }, [bgmMuted]);
+
+  const themes = Object.keys(THEME_META) as MusicTheme[];
+
+  return (
+    <div style={{ padding: '32px 40px', maxWidth: 860, margin: '0 auto' }}>
+
+      {/* Visualizer */}
+      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'center', gap: 5, height: 48, marginBottom: 32 }}>
+        {bars.map((h, i) => (
           <div key={i} style={{
-            width: 18, height: 18,
-            background: ['#3A86FF', '#06FFA5', '#FFBE0B', '#FF006E', accentColor][i % 5],
-            opacity: 0.4 + ((23 - i) % 3) * 0.2,
-            boxShadow: `inset -3px -3px 0 rgba(0,0,0,0.5), inset 3px 3px 0 rgba(255,255,255,0.2)`,
-            flexShrink: 0,
+            width: 14, height: h * 1.5,
+            background: bgmMuted
+              ? 'rgba(100,100,100,0.3)'
+              : `linear-gradient(to top, ${THEME_META[currentTheme].color}, ${THEME_META[currentTheme].color}66)`,
+            // Identify the target: merging the two shadow intentions into one valid property
+boxShadow: bgmMuted 
+    ? 'inset -2px -2px 0 rgba(0,0,0,0.4)' 
+    : `0 0 6px ${THEME_META[currentTheme].color}88, inset -2px -2px 0 rgba(0,0,0,0.4)`,
+transition: 'height 0.12s ease, background 0.3s',
+flexShrink: 0,
           }} />
         ))}
+      </div>
+
+      {/* Now Playing */}
+      <div style={{
+        background: 'rgba(0,0,0,0.7)', border: `3px solid ${THEME_META[currentTheme].color}`,
+        boxShadow: `0 0 20px ${THEME_META[currentTheme].color}44`,
+        padding: '16px 24px', marginBottom: 32, display: 'flex', alignItems: 'center', gap: 16,
+      }}>
+        <div style={{ fontSize: '2rem' }}>{THEME_META[currentTheme].emoji}</div>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.45rem', color: '#555', letterSpacing: 3, marginBottom: 4 }}>
+            {bgmMuted ? 'PAUSED' : 'NOW PLAYING'}
+          </div>
+          <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.75rem', color: THEME_META[currentTheme].color, textShadow: `0 0 8px ${THEME_META[currentTheme].color}` }}>
+            {THEME_META[currentTheme].label}
+          </div>
+          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.78rem', color: '#8b8baa', marginTop: 4 }}>
+            {THEME_META[currentTheme].desc}
+          </div>
+        </div>
+        {/* Mute toggle */}
+        <button onClick={onToggleMute} style={{
+          background: bgmMuted ? 'rgba(0,0,0,0.8)' : `rgba(0,0,0,0.8)`,
+          border: `2px solid ${bgmMuted ? '#444' : THEME_META[currentTheme].color}`,
+          color: bgmMuted ? '#555' : THEME_META[currentTheme].color,
+          width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          cursor: 'pointer', boxShadow: bgmMuted ? 'none' : `0 0 12px ${THEME_META[currentTheme].color}55`,
+          transition: 'all 0.2s', flexShrink: 0,
+        }}>
+          {bgmMuted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+        </button>
+      </div>
+
+      {/* Theme grid */}
+      <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.5rem', color: '#555', letterSpacing: 3, marginBottom: 16 }}>
+        SELECT TRACK
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 14 }}>
+        {themes.map(theme => {
+          const meta = THEME_META[theme];
+          const isActive = theme === currentTheme;
+          return (
+            <button key={theme} onClick={() => onSelectTheme(theme)} style={{
+              background: isActive ? `rgba(0,0,0,0.9)` : 'rgba(0,0,0,0.5)',
+              border: `3px solid ${isActive ? meta.color : meta.color + '44'}`,
+              boxShadow: isActive ? `0 0 18px ${meta.color}55, inset 0 0 20px ${meta.color}11` : 'none',
+              padding: '16px 18px', cursor: 'pointer', textAlign: 'left',
+              transition: 'all 0.2s', position: 'relative', overflow: 'hidden',
+            }}>
+              {/* Active indicator — tetris pixel in corner */}
+              {isActive && (
+                <div style={{ position: 'absolute', top: 0, right: 0, width: 0, height: 0, borderStyle: 'solid', borderWidth: '0 28px 28px 0', borderColor: `transparent ${meta.color} transparent transparent` }} />
+              )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                <span style={{ fontSize: '1.4rem' }}>{meta.emoji}</span>
+                <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.6rem', color: isActive ? meta.color : '#ccc', textShadow: isActive ? `0 0 8px ${meta.color}` : 'none' }}>
+                  {meta.label}
+                </div>
+              </div>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.75rem', color: '#666', lineHeight: 1.4 }}>
+                {meta.desc}
+              </div>
+              {/* Bottom accent bar */}
+              <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 3, background: isActive ? meta.color : 'transparent', boxShadow: isActive ? `0 0 8px ${meta.color}` : 'none', transition: 'all 0.2s' }} />
+            </button>
+          );
+        })}
+      </div>
+
+      <div style={{ marginTop: 32, fontFamily: "'Press Start 2P', cursive", fontSize: '0.42rem', color: '#333', letterSpacing: 2, textAlign: 'center', lineHeight: 2 }}>
+        ALL MUSIC GENERATED IN REAL-TIME VIA WEB AUDIO API · MULTI-OSCILLATOR SYNTHESIS<br />
+        SINE + TRIANGLE + SAWTOOTH · ADSR ENVELOPE · PROCEDURAL CHORD SCHEDULER
       </div>
     </div>
   );
@@ -434,237 +482,108 @@ const TetrisOverlay: React.FC<{
 // SHARE PANEL CONTENT
 // ============================================================
 const SharePanelContent: React.FC = () => (
-  <div style={{
-    display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-    minHeight: '100%', padding: '40px 24px', gap: 32,
-  }}>
-    {/* QR Code */}
-    <div style={{
-      background: '#0a0a1a',
-      border: '4px solid #8338EC',
-      boxShadow: '0 0 30px rgba(131,56,236,0.5)',
-      padding: 16,
-      position: 'relative',
-    }}>
-      {/* Tetris corner decorations */}
-      {[
-        { top: -10, left: -10 }, { top: -10, right: -10 },
-        { bottom: -10, left: -10 }, { bottom: -10, right: -10 },
-      ].map((pos, i) => (
-        <div key={i} style={{
-          position: 'absolute', width: 20, height: 20,
-          background: ['#FF006E', '#FFBE0B', '#06FFA5', '#3A86FF'][i],
-          boxShadow: `inset -3px -3px 0 rgba(0,0,0,0.5), inset 3px 3px 0 rgba(255,255,255,0.2)`,
-          ...pos,
-        }} />
+  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '100%', padding: '40px 24px', gap: 32 }}>
+    <div style={{ background: '#0a0a1a', border: '4px solid #8338EC', boxShadow: '0 0 30px rgba(131,56,236,0.5)', padding: 16, position: 'relative' }}>
+      {[{ top: -10, left: -10 }, { top: -10, right: -10 }, { bottom: -10, left: -10 }, { bottom: -10, right: -10 }].map((pos, i) => (
+        <div key={i} style={{ position: 'absolute', width: 20, height: 20, background: ['#FF006E', '#FFBE0B', '#06FFA5', '#3A86FF'][i], boxShadow: 'inset -3px -3px 0 rgba(0,0,0,0.5), inset 3px 3px 0 rgba(255,255,255,0.2)', ...pos }} />
       ))}
-      <img
-        src="/qr.jpg"
-        alt="QR Code"
-        style={{
-          width: 220, height: 220,
-          display: 'block',
-          imageRendering: 'pixelated',
-          filter: 'sepia(1) hue-rotate(240deg) saturate(3) brightness(1.1)',
-        }}
-      />
-      {/* Scanline overlay on QR */}
-      <div style={{
-        position: 'absolute', inset: 16,
-        background: 'repeating-linear-gradient(0deg, transparent, transparent 3px, rgba(131,56,236,0.06) 3px, rgba(131,56,236,0.06) 4px)',
-        pointerEvents: 'none',
-      }} />
+      <img src="/qr.jpg" alt="QR Code" style={{ width: 220, height: 220, display: 'block', imageRendering: 'pixelated', filter: 'sepia(1) hue-rotate(240deg) saturate(3) brightness(1.1)' }} />
+      <div style={{ position: 'absolute', inset: 16, background: 'repeating-linear-gradient(0deg, transparent, transparent 3px, rgba(131,56,236,0.06) 3px, rgba(131,56,236,0.06) 4px)', pointerEvents: 'none' }} />
     </div>
-
-    {/* Divider row of tetris blocks */}
     <div style={{ display: 'flex', gap: 3 }}>
       {Array.from({ length: 16 }).map((_, i) => (
-        <div key={i} style={{
-          width: 12, height: 12,
-          background: ['#8338EC', '#FF006E', '#FFBE0B', '#06FFA5', '#3A86FF'][i % 5],
-          boxShadow: `inset -2px -2px 0 rgba(0,0,0,0.5), inset 2px 2px 0 rgba(255,255,255,0.2)`,
-          opacity: 0.8,
-        }} />
+        <div key={i} style={{ width: 12, height: 12, background: ['#8338EC', '#FF006E', '#FFBE0B', '#06FFA5', '#3A86FF'][i % 5], boxShadow: 'inset -2px -2px 0 rgba(0,0,0,0.5), inset 2px 2px 0 rgba(255,255,255,0.2)', opacity: 0.8 }} />
       ))}
     </div>
-
-    {/* Link */}
-    <div style={{
-      background: 'rgba(0,0,0,0.8)',
-      border: '3px solid #FFBE0B',
-      boxShadow: '0 0 20px rgba(255,190,11,0.3)',
-      padding: '16px 28px',
-      textAlign: 'center',
-    }}>
-      <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.5rem', color: '#FFBE0B', letterSpacing: 3, marginBottom: 10 }}>
-        SCAN QR OR VISIT
-      </div>
-      <a
-        href="https://laplace-arcade.web.app/"
-        target="_blank"
-        rel="noopener noreferrer"
-        style={{
-          fontFamily: "'JetBrains Mono', monospace",
-          fontSize: '1rem',
-          color: '#06FFA5',
-          textDecoration: 'none',
-          letterSpacing: 2,
-          textShadow: '0 0 10px #06FFA5',
-          wordBreak: 'break-all',
-        }}
-      >
+    <div style={{ background: 'rgba(0,0,0,0.8)', border: '3px solid #FFBE0B', boxShadow: '0 0 20px rgba(255,190,11,0.3)', padding: '16px 28px', textAlign: 'center' }}>
+      <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.5rem', color: '#FFBE0B', letterSpacing: 3, marginBottom: 10 }}>SCAN QR OR VISIT</div>
+      <a href="https://laplace-arcade.web.app/" target="_blank" rel="noopener noreferrer" style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '1rem', color: '#06FFA5', textDecoration: 'none', letterSpacing: 2, textShadow: '0 0 10px #06FFA5', wordBreak: 'break-all' }}>
         https://laplace-arcade.web.app/
       </a>
     </div>
-
-    <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.45rem', color: '#555', letterSpacing: 2, textAlign: 'center' }}>
-      LAPLACE ARCADE — INTERACTIVE HFT TRANSFORMS
-    </div>
+    <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.45rem', color: '#555', letterSpacing: 2, textAlign: 'center' }}>LAPLACE ARCADE — INTERACTIVE HFT TRANSFORMS</div>
   </div>
 );
 
 // ============================================================
-// HOME INFO PANEL — MEET THE MAN & HFT
+// HOME INFO PANEL
 // ============================================================
 const HomePanelContent: React.FC = () => {
   const [activeSection, setActiveSection] = useState<'menu' | 'laplace' | 'hft'>('menu');
 
   const btnStyle = (color: string): React.CSSProperties => ({
     fontFamily: "'Press Start 2P', cursive",
-    background: `linear-gradient(180deg, ${color} 0%, rgba(0,0,0,0.8) 100%)`,
+    background: `linear-gradient(180deg, ${color}22 0%, rgba(0,0,0,0.8) 100%)`,
     border: `4px solid ${color}`,
-    boxShadow: `0 6px 0 rgba(0,0,0,0.6), 0 0 20px ${color}55`,
-    color: '#fff',
-    padding: '20px 32px',
-    fontSize: '0.7rem',
-    cursor: 'pointer',
-    letterSpacing: 2,
-    width: '100%',
-    display: 'flex', alignItems: 'center', gap: 12,
+    boxShadow: `0 6px 0 rgba(0,0,0,0.6), 0 0 20px ${color}44`,
+    color: '#fff', padding: '20px 32px', fontSize: '0.7rem', cursor: 'pointer',
+    letterSpacing: 2, width: '100%', display: 'flex', alignItems: 'center', gap: 12,
     transition: 'all 0.15s',
   });
 
-  if (activeSection === 'laplace') {
-    return (
-      <div style={{ padding: '32px 40px', maxWidth: 800, margin: '0 auto' }}>
-        <button onClick={() => setActiveSection('menu')} style={{
-          fontFamily: "'Press Start 2P', cursive", fontSize: '0.5rem',
-          background: 'none', border: '2px solid #8338EC', color: '#8338EC',
-          padding: '8px 16px', cursor: 'pointer', marginBottom: 24,
-          display: 'flex', alignItems: 'center', gap: 8,
-        }}>← BACK</button>
+  const cornerBlocks = (color1: string, color2: string, color3: string, color4: string) =>
+    [{ top: -8, left: -8 }, { top: -8, right: -8 }, { bottom: -8, left: -8 }, { bottom: -8, right: -8 }].map((pos, i) => (
+      <div key={i} style={{ position: 'absolute', width: 16, height: 16, background: [color1, color2, color3, color4][i], boxShadow: 'inset -2px -2px 0 rgba(0,0,0,0.5)', ...pos }} />
+    ));
 
-        <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-          {/* Image */}
-          <div style={{
-            border: '4px solid #FF006E',
-            boxShadow: '0 0 24px rgba(255,0,110,0.4)',
-            background: '#0a0010',
-            padding: 8, flexShrink: 0,
-            position: 'relative',
-          }}>
-            {/* Tetris corner blocks */}
-            {[{ top: -8, left: -8 }, { top: -8, right: -8 }, { bottom: -8, left: -8 }, { bottom: -8, right: -8 }].map((pos, i) => (
-              <div key={i} style={{ position: 'absolute', width: 16, height: 16, background: ['#FF006E', '#FFBE0B', '#8338EC', '#06FFA5'][i], boxShadow: 'inset -2px -2px 0 rgba(0,0,0,0.5)', ...pos }} />
-            ))}
-            <img src="/laplaceimage.jpg" alt="Pierre-Simon Laplace" style={{ width: 200, height: 240, objectFit: 'cover', display: 'block', filter: 'sepia(0.3) contrast(1.1)' }} />
+  if (activeSection === 'laplace') return (
+    <div style={{ padding: '32px 40px', maxWidth: 800, margin: '0 auto' }}>
+      <button onClick={() => setActiveSection('menu')} style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.5rem', background: 'none', border: '2px solid #8338EC', color: '#8338EC', padding: '8px 16px', cursor: 'pointer', marginBottom: 24, display: 'flex', alignItems: 'center', gap: 8 }}>← BACK</button>
+      <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        <div style={{ border: '4px solid #FF006E', boxShadow: '0 0 24px rgba(255,0,110,0.4)', background: '#0a0010', padding: 8, flexShrink: 0, position: 'relative' }}>
+          {cornerBlocks('#FF006E', '#FFBE0B', '#8338EC', '#06FFA5')}
+          <img src="/laplaceimage.jpg" alt="Pierre-Simon Laplace" style={{ width: 200, height: 240, objectFit: 'cover', display: 'block', filter: 'sepia(0.3) contrast(1.1)' }} />
+        </div>
+        <div style={{ flex: 1, minWidth: 260 }}>
+          <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.7rem', color: '#FF006E', marginBottom: 8, textShadow: '0 0 10px #FF006E' }}>PIERRE-SIMON LAPLACE</div>
+          <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.45rem', color: '#FFBE0B', marginBottom: 16, letterSpacing: 2 }}>1749 – 1827 · MARQUIS DE LAPLACE</div>
+          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.85rem', color: '#ccc', lineHeight: 1.9 }}>
+            Pierre-Simon Laplace was a French mathematician and astronomer whose work fundamentally transformed applied mathematics. Born in Normandy, he rose to become one of the greatest scientists of the 18th century — often called the "French Newton."
+            <br /><br />
+            His crowning contribution, the <span style={{ color: '#06FFA5' }}>Laplace Transform</span>, converts differential equations in the time domain into algebraic equations in the complex frequency domain (the s-domain), making them vastly easier to solve:
           </div>
-
-          {/* Text */}
-          <div style={{ flex: 1, minWidth: 260 }}>
-            <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.7rem', color: '#FF006E', marginBottom: 8, textShadow: '0 0 10px #FF006E' }}>
-              PIERRE-SIMON LAPLACE
-            </div>
-            <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.45rem', color: '#FFBE0B', marginBottom: 16, letterSpacing: 2 }}>
-              1749 – 1827 · MARQUIS DE LAPLACE
-            </div>
-            <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.85rem', color: '#ccc', lineHeight: 1.9 }}>
-              Pierre-Simon Laplace was a French mathematician and astronomer whose work fundamentally transformed applied mathematics. Born in Normandy, he rose to become one of the greatest scientists of the 18th century — often called the "French Newton."
-              <br /><br />
-              His crowning contribution, the <span style={{ color: '#06FFA5' }}>Laplace Transform</span>, converts differential equations in the time domain into algebraic equations in the complex frequency domain (the s-domain), making them vastly easier to solve. The transform is defined as:
-            </div>
-            <div style={{
-              fontFamily: "'JetBrains Mono', monospace", fontSize: '1rem',
-              color: '#06FFA5', textShadow: '0 0 8px #06FFA5',
-              background: 'rgba(0,0,0,0.6)', border: '2px solid #06FFA5',
-              padding: '12px 16px', marginTop: 12, textAlign: 'center',
-            }}>
-              ℒ&#123;f(t)&#125; = F(s) = ∫₀^∞ e^(−st) f(t) dt
-            </div>
-            <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.82rem', color: '#8b8baa', lineHeight: 1.8, marginTop: 12 }}>
-              Beyond mathematics, Laplace made foundational contributions to celestial mechanics, probability theory, and the nebular hypothesis of solar system formation. His five-volume <em style={{ color: '#FFBE0B' }}>Mécanique Céleste</em> remains a landmark of scientific literature.
-            </div>
+          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '1rem', color: '#06FFA5', textShadow: '0 0 8px #06FFA5', background: 'rgba(0,0,0,0.6)', border: '2px solid #06FFA5', padding: '12px 16px', marginTop: 12, textAlign: 'center' }}>
+            ℒ&#123;f(t)&#125; = F(s) = ∫₀^∞ e^(−st) f(t) dt
+          </div>
+          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.82rem', color: '#8b8baa', lineHeight: 1.8, marginTop: 12 }}>
+            Beyond mathematics, Laplace made foundational contributions to celestial mechanics, probability theory, and the nebular hypothesis of solar system formation.
           </div>
         </div>
       </div>
-    );
-  }
+    </div>
+  );
 
-  if (activeSection === 'hft') {
-    return (
-      <div style={{ padding: '32px 40px', maxWidth: 800, margin: '0 auto' }}>
-        <button onClick={() => setActiveSection('menu')} style={{
-          fontFamily: "'Press Start 2P', cursive", fontSize: '0.5rem',
-          background: 'none', border: '2px solid #3A86FF', color: '#3A86FF',
-          padding: '8px 16px', cursor: 'pointer', marginBottom: 24,
-          display: 'flex', alignItems: 'center', gap: 8,
-        }}>← BACK</button>
-
-        <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-          <div style={{
-            border: '4px solid #3A86FF',
-            boxShadow: '0 0 24px rgba(58,134,255,0.4)',
-            background: '#00010f',
-            padding: 8, flexShrink: 0, position: 'relative',
-          }}>
-            {[{ top: -8, left: -8 }, { top: -8, right: -8 }, { bottom: -8, left: -8 }, { bottom: -8, right: -8 }].map((pos, i) => (
-              <div key={i} style={{ position: 'absolute', width: 16, height: 16, background: ['#3A86FF', '#FF006E', '#06FFA5', '#FFBE0B'][i], boxShadow: 'inset -2px -2px 0 rgba(0,0,0,0.5)', ...pos }} />
-            ))}
-            <img src="/hft.jpg" alt="High Frequency Trading" style={{ width: 200, height: 240, objectFit: 'cover', display: 'block', filter: 'hue-rotate(10deg) saturate(1.2) contrast(1.05)' }} />
+  if (activeSection === 'hft') return (
+    <div style={{ padding: '32px 40px', maxWidth: 800, margin: '0 auto' }}>
+      <button onClick={() => setActiveSection('menu')} style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.5rem', background: 'none', border: '2px solid #3A86FF', color: '#3A86FF', padding: '8px 16px', cursor: 'pointer', marginBottom: 24, display: 'flex', alignItems: 'center', gap: 8 }}>← BACK</button>
+      <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        <div style={{ border: '4px solid #3A86FF', boxShadow: '0 0 24px rgba(58,134,255,0.4)', background: '#00010f', padding: 8, flexShrink: 0, position: 'relative' }}>
+          {cornerBlocks('#3A86FF', '#FF006E', '#06FFA5', '#FFBE0B')}
+          <img src="/hft.jpg" alt="High Frequency Trading" style={{ width: 200, height: 240, objectFit: 'cover', display: 'block', filter: 'hue-rotate(10deg) saturate(1.2) contrast(1.05)' }} />
+        </div>
+        <div style={{ flex: 1, minWidth: 260 }}>
+          <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.7rem', color: '#3A86FF', marginBottom: 8, textShadow: '0 0 10px #3A86FF' }}>HIGH FREQUENCY TRADING</div>
+          <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.45rem', color: '#FFBE0B', marginBottom: 16, letterSpacing: 2 }}>MARKETS · MICROSECONDS · MATHEMATICS</div>
+          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.85rem', color: '#ccc', lineHeight: 1.9 }}>
+            High-Frequency Trading (HFT) is the use of ultra-fast algorithms to execute thousands of financial orders per second — often completing a trade in under <span style={{ color: '#06FFA5' }}>10 microseconds</span>.
+            <br /><br />
+            At its core, HFT is an engineering and mathematics problem. Signals from order books must be filtered in real-time, market microstructure must be modeled dynamically, and risk must be computed faster than any human can react.
           </div>
-
-          <div style={{ flex: 1, minWidth: 260 }}>
-            <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.7rem', color: '#3A86FF', marginBottom: 8, textShadow: '0 0 10px #3A86FF' }}>
-              HIGH FREQUENCY TRADING
-            </div>
-            <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.45rem', color: '#FFBE0B', marginBottom: 16, letterSpacing: 2 }}>
-              MARKETS · MICROSECONDS · MATHEMATICS
-            </div>
-            <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.85rem', color: '#ccc', lineHeight: 1.9 }}>
-              High-Frequency Trading (HFT) is the use of ultra-fast algorithms to execute thousands of financial orders per second — often completing a trade in under <span style={{ color: '#06FFA5' }}>10 microseconds</span>. Firms co-locate servers physically beside exchange matching engines to shave off nanoseconds of latency.
-              <br /><br />
-              At its core, HFT is an engineering and mathematics problem. Signals from order books must be filtered in real-time, market microstructure must be modeled dynamically, and risk must be computed faster than any human can react.
-            </div>
-            <div style={{
-              background: 'rgba(0,0,0,0.6)', border: '2px solid #3A86FF',
-              padding: '12px 16px', marginTop: 12,
-              fontFamily: "'JetBrains Mono', monospace", fontSize: '0.85rem', color: '#3A86FF',
-            }}>
-              <div style={{ color: '#FFBE0B', fontFamily: "'Press Start 2P', cursive", fontSize: '0.45rem', marginBottom: 8 }}>WHERE LAPLACE COMES IN:</div>
-              The market price process is treated as a dynamic system. The Laplace Transform converts noisy tick data into the s-domain where filtering, convolution, and stability analysis can be computed in O(1) — orders of magnitude faster than time-domain equivalents. Pole-zero analysis instantly reveals whether a price process is stable or approaching a flash crash.
-            </div>
+          <div style={{ background: 'rgba(0,0,0,0.6)', border: '2px solid #3A86FF', padding: '12px 16px', marginTop: 12, fontFamily: "'JetBrains Mono', monospace", fontSize: '0.85rem', color: '#3A86FF' }}>
+            <div style={{ color: '#FFBE0B', fontFamily: "'Press Start 2P', cursive", fontSize: '0.45rem', marginBottom: 8 }}>WHERE LAPLACE COMES IN:</div>
+            The Laplace Transform converts noisy tick data into the s-domain where filtering and stability analysis can be computed in O(1) — orders of magnitude faster than time-domain equivalents. Pole-zero analysis instantly reveals whether a price process is stable or approaching a flash crash.
           </div>
         </div>
       </div>
-    );
-  }
+    </div>
+  );
 
-  // Menu screen
   return (
-    <div style={{
-      display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-      minHeight: '100%', padding: '40px 24px', gap: 20,
-    }}>
-      <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.55rem', color: '#8338EC', letterSpacing: 4, marginBottom: 8 }}>
-        CHOOSE A SECTION
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '100%', padding: '40px 24px', gap: 20 }}>
+      <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.55rem', color: '#8338EC', letterSpacing: 4, marginBottom: 8 }}>CHOOSE A SECTION</div>
       <div style={{ width: '100%', maxWidth: 460, display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <button style={btnStyle('#FF006E')} onClick={() => setActiveSection('laplace')}>
-          <span style={{ fontSize: '1.2rem' }}>👨‍🔬</span> MEET THE MAN <ChevronRight size={14} style={{ marginLeft: 'auto' }} />
-        </button>
-        <button style={btnStyle('#3A86FF')} onClick={() => setActiveSection('hft')}>
-          <span style={{ fontSize: '1.2rem' }}>📈</span> HFT <ChevronRight size={14} style={{ marginLeft: 'auto' }} />
-        </button>
+        <button style={btnStyle('#FF006E')} onClick={() => setActiveSection('laplace')}><span style={{ fontSize: '1.2rem' }}>👨‍🔬</span> MEET THE MAN <ChevronRight size={14} style={{ marginLeft: 'auto' }} /></button>
+        <button style={btnStyle('#3A86FF')} onClick={() => setActiveSection('hft')}><span style={{ fontSize: '1.2rem' }}>📈</span> HFT <ChevronRight size={14} style={{ marginLeft: 'auto' }} /></button>
       </div>
     </div>
   );
@@ -675,61 +594,87 @@ const HomePanelContent: React.FC = () => {
 // ============================================================
 const VizHelpContent: React.FC = () => {
   const sections = [
-    {
-      color: '#06FFA5', title: 'FUNCTION SELECTOR', icon: '🎛',
-      body: `The dropdown on the left panel lets you choose from ${ALL_FUNCTIONS.length} pre-loaded signal functions — sin(at), cos(at), e^(at), δ(t), u(t), and more. Each one represents a real-world signal type that appears in HFT order book models.`,
-    },
-    {
-      color: '#8338EC', title: 'TRANSFORM BUTTON', icon: '⚡',
-      body: 'Press TRANSFORM to compute ℒ{f(t)} = F(s). The engine applies the Laplace integral analytically and returns the s-domain formula, Region of Convergence (ROC), pole locations, and stability status. Takes ~350ms to complete.',
-    },
-    {
-      color: '#FF006E', title: 'SCOPE PANEL', icon: '📡',
-      body: 'The SCOPE tab renders the time-domain waveform f(t) as an interactive line chart. Use it to visually confirm the signal shape before analyzing it. The red line is the signal, plotted against time t on the x-axis.',
-    },
-    {
-      color: '#FFBE0B', title: 'POLES PANEL', icon: '🗺',
-      body: 'The POLES tab plots the pole-zero map on the complex s-plane. Poles (✕) in the Left Half Plane (LHP, Re(s) < 0) mean a STABLE system — signals decay. Poles in the Right Half Plane (Re(s) > 0) mean UNSTABLE — exponential growth, like a flash crash.',
-    },
-    {
-      color: '#3A86FF', title: 'LOG PANEL', icon: '📋',
-      body: 'Every TRANSFORM operation is recorded here with its timestamp, computed F(s), stability verdict, and ROC. Use it to track a sequence of signals and compare their properties.',
-    },
-    {
-      color: '#06FFA5', title: 'THEORY PANEL', icon: '📚',
-      body: 'The THEORY tab shows the full Laplace Pair Reference Table — f(t), F(s), and ROC for 10 standard transforms. It also shows a card specific to the current signal explaining the HFT application context.',
-    },
-    {
-      color: '#8338EC', title: 'SLIDES BUTTON', icon: '🖥',
-      body: 'The SLIDES button (top right of this screen) opens the full Learning Engine — a 22-slide presentation covering Laplace theory, Dirac delta, unit step, convolution, pole analysis, Fourier series, and conformal mappings. All explained through an HFT lens.',
-    },
-    {
-      color: '#FF006E', title: 'EXPERIENCE / CRAFTFINANCE', icon: '🎮',
-      body: 'Return to the home screen and click ENTER to launch CraftFinance — an 8-quest trading game where you play a math quant at a global HFT firm and use each transform concept to solve a real market crisis.',
-    },
+    { color: '#06FFA5', title: 'FUNCTION SELECTOR', icon: '🎛', body: `The dropdown on the left lets you choose from ${ALL_FUNCTIONS.length} signal functions — sin(at), cos(at), e^(at), δ(t), u(t) and more. Each represents a signal type used in HFT order book models.` },
+    { color: '#8338EC', title: 'TRANSFORM BUTTON', icon: '⚡', body: 'Press TRANSFORM to compute ℒ{f(t)} = F(s). Returns the s-domain formula, Region of Convergence (ROC), pole locations, and stability status.' },
+    { color: '#FF006E', title: 'SCOPE PANEL', icon: '📡', body: 'Renders the time-domain waveform f(t) as an interactive chart. The red line is the signal plotted against time t.' },
+    { color: '#FFBE0B', title: 'POLES PANEL', icon: '🗺', body: 'Plots the pole-zero map on the complex s-plane. Poles (✕) in LHP = STABLE. Poles in RHP = UNSTABLE — exponential growth, flash crash territory.' },
+    { color: '#3A86FF', title: 'LOG PANEL', icon: '📋', body: 'Records every TRANSFORM operation with timestamp, computed F(s), stability verdict, and ROC.' },
+    { color: '#06FFA5', title: 'THEORY PANEL', icon: '📚', body: 'Shows the full Laplace Pair Reference Table and a card explaining the HFT application context of the current signal.' },
+    { color: '#8338EC', title: 'SLIDES BUTTON', icon: '🖥', body: 'Opens the Learning Engine — a full slide presentation covering Laplace theory, Dirac delta, unit step, convolution, pole analysis, Fourier and conformal mappings.' },
+    { color: '#FF006E', title: 'EXPERIENCE / CRAFTFINANCE', icon: '🎮', body: 'Return home and click ENTER to launch CraftFinance — an 8-quest trading game where you apply each transform concept to solve a real market crisis.' },
   ];
-
   return (
     <div style={{ padding: '32px 40px', maxWidth: 900, margin: '0 auto' }}>
       <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.85rem', color: '#8b8baa', lineHeight: 1.8, marginBottom: 28, padding: '14px 18px', background: 'rgba(131,56,236,0.08)', border: '1px solid rgba(131,56,236,0.3)' }}>
         <span style={{ color: '#8338EC', fontFamily: "'Press Start 2P', cursive", fontSize: '0.48rem' }}>OVERVIEW // </span>
-        The Visualization Engine lets you compute Laplace Transforms interactively. Select a signal, transform it, and explore the results across four analysis panels.
+        The Visualization Engine lets you compute Laplace Transforms interactively. Select a signal, transform it, and explore results across four analysis panels.
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 16 }}>
         {sections.map((s, i) => (
-          <div key={i} style={{
-            background: 'rgba(0,0,0,0.6)',
-            border: `2px solid ${s.color}33`,
-            borderLeft: `4px solid ${s.color}`,
-            padding: '14px 16px',
-          }}>
-            <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.55rem', color: s.color, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>{s.icon}</span> {s.title}
-            </div>
+          <div key={i} style={{ background: 'rgba(0,0,0,0.6)', border: `2px solid ${s.color}33`, borderLeft: `4px solid ${s.color}`, padding: '14px 16px' }}>
+            <div style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.55rem', color: s.color, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8 }}><span>{s.icon}</span>{s.title}</div>
             <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.8rem', color: '#ccc', lineHeight: 1.7 }}>{s.body}</div>
           </div>
         ))}
       </div>
+    </div>
+  );
+};
+
+// ============================================================
+// GLOBAL FLOATING CONTROLS
+// All pages render these — music note button + mute button
+// ============================================================
+const GlobalFloatingControls: React.FC<{
+  bgmMuted: boolean;
+  onToggleMute: () => void;
+  onOpenMusicPanel: () => void;
+  musicPanelOpen: boolean;
+  currentTheme: MusicTheme;
+}> = ({ bgmMuted, onToggleMute, onOpenMusicPanel, musicPanelOpen, currentTheme }) => {
+  const accent = THEME_META[currentTheme].color;
+  return (
+    <div style={{
+      position: 'fixed', bottom: 20, right: 20, zIndex: 400,
+      display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center',
+    }}>
+      {/* Music note button — opens music engine */}
+      <button
+        onClick={onOpenMusicPanel}
+        title="Music Engine"
+        style={{
+          width: 44, height: 44,
+          background: musicPanelOpen ? `rgba(0,0,0,0.95)` : 'rgba(0,0,0,0.85)',
+          border: `2px solid ${musicPanelOpen ? accent : accent + '88'}`,
+          color: musicPanelOpen ? accent : accent + 'bb',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          cursor: 'pointer', flexShrink: 0,
+          boxShadow: musicPanelOpen ? `0 0 16px ${accent}66` : `0 0 6px ${accent}33`,
+          transition: 'all 0.2s',
+          fontSize: '1.2rem',
+        }}
+      >
+        {/* Musical note unicode ♪ */}
+        ♪
+      </button>
+
+      {/* Mute / unmute */}
+      <button
+        onClick={onToggleMute}
+        title={bgmMuted ? 'Unmute BGM' : 'Mute BGM'}
+        style={{
+          width: 44, height: 44,
+          background: 'rgba(0,0,0,0.85)',
+          border: `2px solid ${bgmMuted ? '#444' : '#06FFA5'}`,
+          color: bgmMuted ? '#555' : '#06FFA5',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          cursor: 'pointer', flexShrink: 0,
+          boxShadow: bgmMuted ? 'none' : '0 0 8px #06FFA544',
+          transition: 'all 0.2s',
+        }}
+      >
+        {bgmMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+      </button>
     </div>
   );
 };
@@ -755,41 +700,67 @@ export default function LaplaceArcade() {
   const [computing, setComputing] = useState(false);
   const [credits] = useState(99);
   const [colorIndex, setColorIndex] = useState(0);
-  const [bgmMuted, setBgmMuted] = useState(true);
-  const [musicTheme] = useState<MusicTheme>('oppenheimer');
   const [callboxes, setCallboxes] = useState<CallboxItem[]>([]);
+
+  // Audio state
+  const [bgmMuted, setBgmMuted] = useState(false); // DEFAULT UNMUTED — plays on first interaction
+  const [currentTheme, setCurrentTheme] = useState<MusicTheme>('oppenheimer');
   const [audioStarted, setAudioStarted] = useState(false);
 
-  // Panel open states
+  // Overlay panels
   const [showSharePanel, setShowSharePanel] = useState(false);
   const [showHomeInfoPanel, setShowHomeInfoPanel] = useState(false);
   const [showVizHelpPanel, setShowVizHelpPanel] = useState(false);
+  const [showMusicPanel, setShowMusicPanel] = useState(false);
 
   const logsEndRef = useRef<HTMLDivElement>(null);
+  const { initAudio, playTheme, setMuted, playSfx, currentThemeRef } = useMusicEngine();
 
-  const { initAudio, playMusicTheme, setMuted, playSfx } = useMusicEngine();
+  // ── AUDIO BOOTSTRAP ──────────────────────────────────────
+  // Called once on first user interaction. Initializes context then starts BGM.
+  const bootstrapAudio = useCallback(() => {
+    if (audioStarted) return;
+    const ok = initAudio();
+    if (!ok) return;
+    setAudioStarted(true);
+    // Short delay to ensure AudioContext is fully ready
+    setTimeout(() => {
+      playTheme(currentTheme);
+    }, 300);
+  }, [audioStarted, initAudio, playTheme, currentTheme]);
 
+  // Sync muted state into engine whenever it changes
+  useEffect(() => {
+    setMuted(bgmMuted);
+  }, [bgmMuted, setMuted]);
+
+  const handleToggleMute = useCallback(() => {
+    setBgmMuted(m => !m);
+    playSfx(500, 'square', 0.08);
+  }, [playSfx]);
+
+  const handleSelectTheme = useCallback((theme: MusicTheme) => {
+    setCurrentTheme(theme);
+    playSfx(700, 'square', 0.08);
+    playTheme(theme);
+  }, [playTheme, playSfx]);
+
+  // ── HELPERS ──────────────────────────────────────────────
   const addCallbox = useCallback((text: string, color = '#06FFA5', timeout = 9000) => {
     const id = ++cbCounter;
     setCallboxes(prev => [...prev, { id, text, color }]);
     if (timeout > 0) setTimeout(() => setCallboxes(p => p.filter(c => c.id !== id)), timeout);
   }, []);
+  const removeCallbox = useCallback((id: number) => setCallboxes(p => p.filter(c => c.id !== id)), []);
+  const playSound = useCallback((freq: number) => playSfx(freq, 'square', 0.12, 0.15), [playSfx]);
 
-  const removeCallbox = useCallback((id: number) => {
-    setCallboxes(p => p.filter(c => c.id !== id));
-  }, []);
-
-  // Color cycling for arcade header
   useEffect(() => {
     const t = setInterval(() => setColorIndex(c => (c + 1) % COLORS.length), 300);
     return () => clearInterval(t);
   }, []);
 
-  useEffect(() => {
-    logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [logs]);
+  useEffect(() => { logsEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [logs]);
 
-  // Callboxes when entering arcade
   useEffect(() => {
     if (screen === 'arcade') {
       setTimeout(() => addCallbox('Select a function from the dropdown, then press TRANSFORM to visualize it.', '#06FFA5'), 600);
@@ -797,25 +768,6 @@ export default function LaplaceArcade() {
       setTimeout(() => addCallbox('POLES panel: Left Half Plane = Stable. Right Half Plane = Unstable / crash risk!', '#FF006E'), 6500);
     }
   }, [screen]);
-
-  // Init audio on first user interaction and start BGM
-  const handleFirstInteraction = useCallback(() => {
-    if (audioStarted) return;
-    initAudio();
-    setAudioStarted(true);
-    setTimeout(() => playMusicTheme(musicTheme, bgmMuted), 200);
-  }, [audioStarted, initAudio, playMusicTheme, musicTheme, bgmMuted]);
-
-  const handleToggleMute = useCallback(() => {
-    const newMuted = !bgmMuted;
-    setBgmMuted(newMuted);
-    setMuted(newMuted);
-    playSfx(500, 'square', 0.08);
-  }, [bgmMuted, setMuted, playSfx]);
-
-  const playSound = useCallback((freq: number) => {
-    playSfx(freq, 'square', 0.12, 0.15);
-  }, [playSfx]);
 
   const addLog = (msg: string, color = '#06FFA5') => {
     const now = new Date().toLocaleTimeString('en-US', { hour12: false });
@@ -849,18 +801,46 @@ export default function LaplaceArcade() {
     setScreen('arcade');
   };
 
-  // ─── GAME SCREEN ───
+  // ── GLOBAL OVERLAYS (rendered on all pages) ───────────────
+  const GlobalOverlays = (
+    <>
+      <GlobalFloatingControls
+        bgmMuted={bgmMuted}
+        onToggleMute={handleToggleMute}
+        onOpenMusicPanel={() => { bootstrapAudio(); playSound(600); setShowMusicPanel(v => !v); }}
+        musicPanelOpen={showMusicPanel}
+        currentTheme={currentTheme}
+      />
+
+      <TetrisOverlay open={showMusicPanel} onClose={() => setShowMusicPanel(false)} title="♪ MUSIC ENGINE" accentColor={THEME_META[currentTheme].color}>
+        <MusicEnginePanel
+          currentTheme={currentTheme}
+          bgmMuted={bgmMuted}
+          onSelectTheme={handleSelectTheme}
+          onToggleMute={handleToggleMute}
+        />
+      </TetrisOverlay>
+    </>
+  );
+
+  // ── GAME SCREEN ──────────────────────────────────────────
   if (showGame) {
-    return <CraftFinance onExit={() => { setShowGame(false); playSound(400); }} />;
+    return (
+      <div onClick={bootstrapAudio}>
+        <CraftFinance onExit={() => { setShowGame(false); playSound(400); }} />
+        {GlobalOverlays}
+        <style>{`@keyframes cbIn { from { opacity:0; transform:translateX(20px); } to { opacity:1; transform:translateX(0); } }`}</style>
+      </div>
+    );
   }
 
-  // ─── TITLE SCREEN ───
+  // ── TITLE SCREEN ──────────────────────────────────────────
   if (screen === 'title') {
     return (
       <div
         className="min-h-screen flex items-center justify-center p-4 overflow-hidden relative"
         style={{ background: 'linear-gradient(135deg, #0F0F23 0%, #1a0b2e 50%, #16003b 100%)' }}
-        onClick={handleFirstInteraction}
+        onClick={bootstrapAudio}
       >
         <div className="arcade-grid" />
         <div className="crt-overlay" />
@@ -874,63 +854,32 @@ export default function LaplaceArcade() {
 
         {/* TOP-LEFT: Share + Audio + Info buttons */}
         <div style={{ position: 'absolute', top: 16, left: 16, zIndex: 20, display: 'flex', gap: 8 }}>
-          {/* Share button */}
-          <button
-            onClick={(e) => { e.stopPropagation(); handleFirstInteraction(); playSound(600); setShowSharePanel(v => !v); }}
-            style={{
-              background: showSharePanel ? 'rgba(131,56,236,0.3)' : 'rgba(0,0,0,0.85)',
-              border: `2px solid ${showSharePanel ? '#8338EC' : '#555'}`,
-              color: showSharePanel ? '#8338EC' : '#888',
-              width: 36, height: 36,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              cursor: 'pointer', transition: 'all 0.2s',
-              boxShadow: showSharePanel ? '0 0 12px rgba(131,56,236,0.5)' : 'none',
-            }}
-          >
+          <button onClick={(e) => { e.stopPropagation(); bootstrapAudio(); playSound(600); setShowSharePanel(v => !v); }} style={{ background: showSharePanel ? 'rgba(131,56,236,0.3)' : 'rgba(0,0,0,0.85)', border: `2px solid ${showSharePanel ? '#8338EC' : '#555'}`, color: showSharePanel ? '#8338EC' : '#888', width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', transition: 'all 0.2s', boxShadow: showSharePanel ? '0 0 12px rgba(131,56,236,0.5)' : 'none' }}>
             <Share2 size={15} />
           </button>
-
-          {/* Audio toggle */}
-          <MuteBtn muted={bgmMuted} onToggle={(e?: any) => { if (e) e.stopPropagation(); handleFirstInteraction(); handleToggleMute(); }} />
-
-          {/* Info / question mark */}
-          <button
-            onClick={(e) => { e.stopPropagation(); handleFirstInteraction(); playSound(600); setShowHomeInfoPanel(v => !v); }}
-            style={{
-              background: showHomeInfoPanel ? 'rgba(255,190,11,0.2)' : 'rgba(0,0,0,0.85)',
-              border: `2px solid ${showHomeInfoPanel ? '#FFBE0B' : '#555'}`,
-              color: showHomeInfoPanel ? '#FFBE0B' : '#888',
-              width: 36, height: 36,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              cursor: 'pointer', transition: 'all 0.2s',
-              boxShadow: showHomeInfoPanel ? '0 0 12px rgba(255,190,11,0.4)' : 'none',
-            }}
-          >
+          <button onClick={(e) => { e.stopPropagation(); handleToggleMute(); }} style={{ background: 'rgba(0,0,0,0.85)', border: `2px solid ${bgmMuted ? '#444' : '#06FFA5'}`, color: bgmMuted ? '#555' : '#06FFA5', width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', transition: 'all 0.2s', boxShadow: bgmMuted ? 'none' : '0 0 8px #06FFA544' }}>
+            {bgmMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          </button>
+          <button onClick={(e) => { e.stopPropagation(); bootstrapAudio(); playSound(600); setShowHomeInfoPanel(v => !v); }} style={{ background: showHomeInfoPanel ? 'rgba(255,190,11,0.2)' : 'rgba(0,0,0,0.85)', border: `2px solid ${showHomeInfoPanel ? '#FFBE0B' : '#555'}`, color: showHomeInfoPanel ? '#FFBE0B' : '#888', width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', transition: 'all 0.2s' }}>
             <HelpCircle size={15} />
           </button>
         </div>
 
         <div className="relative z-10 max-w-4xl w-full text-center">
           <AnimatedTitle />
-
           <div className="mb-6">
-            <div className="text-sm mb-3" style={{ fontFamily: "'Press Start 2P', cursive", color: '#FFBE0B', textShadow: '2px 2px 0 #000, 0 0 10px #FFBE0B', lineHeight: 1.8 }}>
-              CHOOSE YOUR ENGINE
-            </div>
+            <div className="text-sm mb-3" style={{ fontFamily: "'Press Start 2P', cursive", color: '#FFBE0B', textShadow: '2px 2px 0 #000, 0 0 10px #FFBE0B', lineHeight: 1.8 }}>CHOOSE YOUR ENGINE</div>
             <div className="text-xs" style={{ fontFamily: "'Press Start 2P', cursive", color: '#3A86FF', textShadow: '1px 1px 0 #000', letterSpacing: '1px', lineHeight: 2 }}>
-              An Experience Handcrafted by<br />
-              Srishti Jain, Priyansh Saxena, Bria Jain, Diksha Rathi &amp; Tanay Trivedi
+              An Experience Handcrafted by<br />Srishti Jain, Priyansh Saxena, Bria Jain, Diksha Rathi &amp; Tanay Trivedi
             </div>
           </div>
 
-          {/* Main buttons */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 px-4 mb-8">
             <button onClick={handleOpenArcade} className="pixel-btn group" style={{ fontFamily: "'Press Start 2P', cursive", background: 'linear-gradient(180deg, #FF006E 0%, #C1004E 100%)', border: '6px solid #000', boxShadow: '0 8px 0 #8B0040, 0 8px 20px rgba(255,0,110,0.5)', padding: '36px 28px', borderRadius: 10 }}>
               <Cpu className="w-14 h-14 mx-auto mb-4 text-white" style={{ filter: 'drop-shadow(0 0 10px rgba(255,255,255,0.8))' }} />
               <div className="text-white text-base mb-3">VISUALIZATION ENGINE</div>
               <div className="text-pink-200 text-xs leading-relaxed">LAPLACE TRANSFORMS<br />INTERACTIVE SOLVER</div>
             </button>
-
             <button onClick={() => { playSound(700); setShowSlides(true); }} className="pixel-btn group" style={{ fontFamily: "'Press Start 2P', cursive", background: 'linear-gradient(180deg, #06FFA5 0%, #05CC84 100%)', border: '6px solid #000', boxShadow: '0 8px 0 #048F5F, 0 8px 20px rgba(6,255,165,0.5)', padding: '36px 28px', borderRadius: 10 }}>
               <BookOpen className="w-14 h-14 mx-auto mb-4 text-white" style={{ filter: 'drop-shadow(0 0 10px rgba(255,255,255,0.8))' }} />
               <div className="text-white text-base mb-3">LEARNING ENGINE</div>
@@ -938,12 +887,7 @@ export default function LaplaceArcade() {
             </button>
           </div>
 
-          {/* EXPERIENCE / ENTER */}
-          <button
-            onClick={() => { playSound(880); handleFirstInteraction(); setShowGame(true); }}
-            className="inline-block px-8 py-4"
-            style={{ fontFamily: "'Press Start 2P', cursive", background: '#000', border: '4px solid #8338EC', boxShadow: '0 0 20px rgba(131,56,236,0.6)', cursor: 'pointer', fontSize: '10px' }}
-          >
+          <button onClick={() => { playSound(880); bootstrapAudio(); setShowGame(true); }} className="inline-block px-8 py-4" style={{ fontFamily: "'Press Start 2P', cursive", background: '#000', border: '4px solid #8338EC', boxShadow: '0 0 20px rgba(131,56,236,0.6)', cursor: 'pointer', fontSize: '10px' }}>
             <div style={{ color: '#a78bfa', marginBottom: 6, letterSpacing: 4 }}>EXPERIENCE</div>
             <div style={{ color: '#FFBE0B', animation: 'blink-cursor 1s step-end infinite', letterSpacing: 4 }}>ENTER</div>
           </button>
@@ -951,70 +895,47 @@ export default function LaplaceArcade() {
 
         {showSlides && <SlideView onClose={() => setShowSlides(false)} playSound={playSound} bgmMuted={bgmMuted} onToggleMute={handleToggleMute} />}
 
-        {/* Share overlay */}
         <TetrisOverlay open={showSharePanel} onClose={() => setShowSharePanel(false)} title="SHARE" accentColor="#8338EC">
           <SharePanelContent />
         </TetrisOverlay>
-
-        {/* Home info overlay */}
         <TetrisOverlay open={showHomeInfoPanel} onClose={() => setShowHomeInfoPanel(false)} title="EXPLORE" accentColor="#FFBE0B">
           <HomePanelContent />
         </TetrisOverlay>
 
-        <style>{`@keyframes cbIn { from { opacity:0; transform:translateX(20px); } to { opacity:1; transform:translateX(0); } } @keyframes blink-cursor { 0%,100% { opacity:1; } 50% { opacity:0; } }`}</style>
+        {GlobalOverlays}
+        <style>{`@keyframes cbIn{from{opacity:0;transform:translateX(20px)}to{opacity:1;transform:translateX(0)}} @keyframes blink-cursor{0%,100%{opacity:1}50%{opacity:0}}`}</style>
       </div>
     );
   }
 
-  // ─── ARCADE / VISUALIZATION ENGINE SCREEN ───
+  // ── ARCADE / VISUALIZATION ENGINE SCREEN ─────────────────
   const stabilityColor = result?.stability === 'STABLE' ? '#06FFA5' : result?.stability === 'UNSTABLE' ? '#FF006E' : '#FFBE0B';
 
   const PANEL_TABS: { key: Panel; label: string; icon: React.ReactNode; color: string }[] = [
-    { key: 'oscilloscope', label: 'SCOPE', icon: <Activity size={14} />, color: '#06FFA5' },
-    { key: 'poles', label: 'POLES', icon: <AlertTriangle size={14} />, color: '#FF006E' },
-    { key: 'log', label: 'LOG', icon: <BarChart3 size={14} />, color: '#8338EC' },
-    { key: 'theory', label: 'THEORY', icon: <BookOpen size={14} />, color: '#FFBE0B' },
+    { key: 'oscilloscope', label: 'SCOPE',  icon: <Activity size={14} />,     color: '#06FFA5' },
+    { key: 'poles',        label: 'POLES',  icon: <AlertTriangle size={14} />, color: '#FF006E' },
+    { key: 'log',          label: 'LOG',    icon: <BarChart3 size={14} />,     color: '#8338EC' },
+    { key: 'theory',       label: 'THEORY', icon: <BookOpen size={14} />,      color: '#FFBE0B' },
   ];
 
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: 'linear-gradient(135deg, #0F0F23 0%, #1a0b2e 50%, #16003b 100%)' }} onClick={handleFirstInteraction}>
-      <div className="arcade-grid" />
-      <div className="crt-overlay" />
-      <div className="scanline" />
+    <div className="min-h-screen flex flex-col" style={{ background: 'linear-gradient(135deg, #0F0F23 0%, #1a0b2e 50%, #16003b 100%)' }} onClick={bootstrapAudio}>
+      <div className="arcade-grid" /><div className="crt-overlay" /><div className="scanline" />
 
       {showSlides && <SlideView onClose={() => setShowSlides(false)} playSound={playSound} bgmMuted={bgmMuted} onToggleMute={handleToggleMute} />}
-
       <CallboxContainer items={callboxes} onClose={removeCallbox} />
 
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 relative z-10" style={{ borderBottom: '4px solid #8338EC', background: 'rgba(0,0,0,0.7)', boxShadow: '0 4px 20px rgba(131,56,236,0.5)' }}>
-
-        {/* Left group: EXIT + Audio + HelpQ */}
+        {/* Left: EXIT + Audio + Help */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button
-            onClick={() => { setScreen('title'); playSound(400); }}
-            className="pixel-btn flex items-center gap-2 px-3 py-2 text-xs"
-            style={{ fontFamily: "'Press Start 2P', cursive", color: '#FFBE0B', background: '#000', border: '3px solid #FFBE0B', boxShadow: '0 0 10px rgba(255,190,11,0.5)', display: 'flex', alignItems: 'center', gap: 6 }}
-          >
+          <button onClick={() => { setScreen('title'); playSound(400); }} className="pixel-btn flex items-center gap-2 px-3 py-2 text-xs" style={{ fontFamily: "'Press Start 2P', cursive", color: '#FFBE0B', background: '#000', border: '3px solid #FFBE0B', boxShadow: '0 0 10px rgba(255,190,11,0.5)' }}>
             <ArrowLeft size={12} /> EXIT
           </button>
-
-          {/* Audio toggle — beside EXIT */}
-          <MuteBtn muted={bgmMuted} onToggle={handleToggleMute} />
-
-          {/* Help / question mark — beside audio */}
-          <button
-            onClick={(e) => { e.stopPropagation(); playSound(600); setShowVizHelpPanel(v => !v); }}
-            style={{
-              background: showVizHelpPanel ? 'rgba(131,56,236,0.3)' : 'rgba(0,0,0,0.85)',
-              border: `2px solid ${showVizHelpPanel ? '#8338EC' : '#555'}`,
-              color: showVizHelpPanel ? '#8338EC' : '#888',
-              width: 36, height: 36,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              cursor: 'pointer', transition: 'all 0.2s',
-              boxShadow: showVizHelpPanel ? '0 0 12px rgba(131,56,236,0.5)' : 'none',
-            }}
-          >
+          <button onClick={(e) => { e.stopPropagation(); handleToggleMute(); }} style={{ background: 'rgba(0,0,0,0.85)', border: `2px solid ${bgmMuted ? '#444' : '#06FFA5'}`, color: bgmMuted ? '#555' : '#06FFA5', width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', transition: 'all 0.2s', boxShadow: bgmMuted ? 'none' : '0 0 8px #06FFA544' }}>
+            {bgmMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          </button>
+          <button onClick={(e) => { e.stopPropagation(); playSound(600); setShowVizHelpPanel(v => !v); }} style={{ background: showVizHelpPanel ? 'rgba(131,56,236,0.3)' : 'rgba(0,0,0,0.85)', border: `2px solid ${showVizHelpPanel ? '#8338EC' : '#555'}`, color: showVizHelpPanel ? '#8338EC' : '#888', width: 36, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', transition: 'all 0.2s' }}>
             <HelpCircle size={15} />
           </button>
         </div>
@@ -1049,9 +970,7 @@ export default function LaplaceArcade() {
               <Calculator size={12} /> SELECT_FUNCTION
             </div>
             <select value={inputFunc} onChange={e => { setInputFunc(e.target.value); playSound(550); }} className="w-full p-3 text-sm" style={{ background: '#000', border: '3px solid #06FFA5', color: '#fff', fontFamily: "'Press Start 2P', cursive", fontSize: '0.6rem', boxShadow: '0 0 10px rgba(6,255,165,0.3)', cursor: 'pointer' }}>
-              {ALL_FUNCTIONS.map((f: string) => (
-                <option key={f} value={f}>{getFunctionLabel(f)}</option>
-              ))}
+              {ALL_FUNCTIONS.map((f: string) => <option key={f} value={f}>{getFunctionLabel(f)}</option>)}
             </select>
             <div style={{ fontFamily: "'JetBrains Mono', monospace", color: '#555', fontSize: '0.68rem', marginTop: 5 }}>{ALL_FUNCTIONS.length} functions available</div>
           </div>
@@ -1067,13 +986,9 @@ export default function LaplaceArcade() {
           {result && (
             <div className="p-4 border-b border-purple-900/30">
               <div className="text-xs mb-2" style={{ fontFamily: "'Press Start 2P', cursive", color: '#FFBE0B' }}>RESULT</div>
-              <div className="p-3 text-center" style={{ background: 'rgba(0,0,0,0.7)', border: '2px solid #06FFA5', fontFamily: "'JetBrains Mono', monospace", fontSize: '1rem', color: '#06FFA5', textShadow: '0 0 8px #06FFA5' }}>
-                F(s) = {result.formula}
-              </div>
+              <div className="p-3 text-center" style={{ background: 'rgba(0,0,0,0.7)', border: '2px solid #06FFA5', fontFamily: "'JetBrains Mono', monospace", fontSize: '1rem', color: '#06FFA5', textShadow: '0 0 8px #06FFA5' }}>F(s) = {result.formula}</div>
               <div className="mt-2 text-xs text-center" style={{ fontFamily: "'JetBrains Mono', monospace", color: '#8b8baa' }}>ROC: {result.domain}</div>
-              <div className="mt-2 py-2 text-center text-xs" style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.55rem', color: stabilityColor, border: `2px solid ${stabilityColor}`, boxShadow: `0 0 10px ${stabilityColor}44`, background: `${stabilityColor}11`, letterSpacing: '2px' }}>
-                {result.stability}
-              </div>
+              <div className="mt-2 py-2 text-center text-xs" style={{ fontFamily: "'Press Start 2P', cursive", fontSize: '0.55rem', color: stabilityColor, border: `2px solid ${stabilityColor}`, boxShadow: `0 0 10px ${stabilityColor}44`, background: `${stabilityColor}11`, letterSpacing: '2px' }}>{result.stability}</div>
             </div>
           )}
 
@@ -1161,7 +1076,7 @@ export default function LaplaceArcade() {
           {panel === 'log' && (
             <div className="flex flex-col h-full">
               <div className="flex items-center gap-3 mb-3 pb-3" style={{ borderBottom: '2px solid rgba(131,56,236,0.3)' }}>
-                <div style={{ width: 10, height: 10, background: '#8338EC', boxShadow: '0 0 8px #8338EC', animation: 'pulse2 2s infinite' }} />
+                <div style={{ width: 10, height: 10, background: '#8338EC', boxShadow: '0 0 8px #8338EC' }} />
                 <div style={{ fontFamily: "'Press Start 2P', cursive", color: '#8338EC', fontSize: '0.7rem' }}>TRANSMISSION_LOG</div>
               </div>
               <div style={{ background: 'rgba(58,134,255,0.07)', border: '1px solid #8338EC33', padding: '8px 12px', fontFamily: "'JetBrains Mono', monospace", fontSize: '0.7rem', color: '#8b8baa', marginBottom: 8 }}>
@@ -1176,8 +1091,7 @@ export default function LaplaceArcade() {
                   </div>
                 ) : logs.map((log, i) => (
                   <div key={i} className="py-2 px-3" style={{ background: 'rgba(0,0,0,0.5)', border: `1px solid ${log.color}44`, fontFamily: "'JetBrains Mono', monospace", fontSize: '0.8rem' }}>
-                    <span style={{ color: '#555' }}>[{log.time}] </span>
-                    <span style={{ color: log.color }}>{log.text}</span>
+                    <span style={{ color: '#555' }}>[{log.time}] </span><span style={{ color: log.color }}>{log.text}</span>
                   </div>
                 ))}
                 <div ref={logsEndRef} />
@@ -1206,10 +1120,10 @@ export default function LaplaceArcade() {
                       </thead>
                       <tbody>
                         {[
-                          ['1', '1/s', 'Re(s) > 0'], ['t', '1/s²', 'Re(s) > 0'], ['t²', '2/s³', 'Re(s) > 0'],
-                          ['e^(at)', '1/(s−a)', 'Re(s) > a'], ['e^(−at)', '1/(s+a)', 'Re(s) > −a'],
-                          ['sin(at)', 'a/(s²+a²)', 'Re(s) > 0'], ['cos(at)', 's/(s²+a²)', 'Re(s) > 0'],
-                          ['δ(t)', '1', 'All s'], ['u(t)', '1/s', 'Re(s) > 0'], ['te^(at)', '1/(s−a)²', 'Re(s) > a'],
+                          ['1','1/s','Re(s) > 0'], ['t','1/s²','Re(s) > 0'], ['t²','2/s³','Re(s) > 0'],
+                          ['e^(at)','1/(s−a)','Re(s) > a'], ['e^(−at)','1/(s+a)','Re(s) > −a'],
+                          ['sin(at)','a/(s²+a²)','Re(s) > 0'], ['cos(at)','s/(s²+a²)','Re(s) > 0'],
+                          ['δ(t)','1','All s'], ['u(t)','1/s','Re(s) > 0'], ['te^(at)','1/(s−a)²','Re(s) > a'],
                         ].map(([ft, fs, roc], i) => (
                           <tr key={i} style={{ borderBottom: '1px solid rgba(58,134,255,0.1)' }}>
                             <td style={{ padding: '8px 12px', color: '#FFBE0B' }}>{ft}</td>
@@ -1244,7 +1158,8 @@ export default function LaplaceArcade() {
         <VizHelpContent />
       </TetrisOverlay>
 
-      <style>{`@keyframes cbIn { from { opacity:0; transform:translateX(20px); } to { opacity:1; transform:translateX(0); } }`}</style>
+      {GlobalOverlays}
+      <style>{`@keyframes cbIn{from{opacity:0;transform:translateX(20px)}to{opacity:1;transform:translateX(0)}}`}</style>
     </div>
   );
 }
