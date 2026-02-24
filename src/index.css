@@ -1,0 +1,258 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&family=JetBrains+Mono:wght@400;500;800&display=swap');
+
+:root {
+  --bg-deep: #0F0F23;
+  --bg-mid: #1a0b2e;
+  --bg-dark: #16003b;
+  --pink: #FF006E;
+  --green: #06FFA5;
+  --blue: #3A86FF;
+  --purple: #8338EC;
+  --yellow: #FFBE0B;
+  --grid-color: rgba(131, 56, 236, 0.15);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-deep);
+  font-family: 'Press Start 2P', cursive;
+  overflow-x: hidden;
+  color: white;
+  image-rendering: pixelated;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: #000; }
+::-webkit-scrollbar-thumb { background: var(--purple); }
+
+/* Grid background */
+.arcade-grid {
+  position: fixed;
+  inset: 0;
+  background-image:
+    linear-gradient(var(--grid-color) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-color) 1px, transparent 1px);
+  background-size: 40px 40px;
+  pointer-events: none;
+  z-index: 0;
+  animation: scroll 20s linear infinite;
+}
+
+/* CRT scanline overlay */
+.crt-overlay {
+  position: fixed;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0, 0, 0, 0.03) 2px,
+    rgba(0, 0, 0, 0.03) 4px
+  );
+  pointer-events: none;
+  z-index: 999;
+  animation: flicker 0.15s infinite;
+}
+
+/* Scanline moving bar */
+.scanline {
+  position: fixed;
+  top: -10%;
+  left: 0;
+  width: 100%;
+  height: 8%;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    rgba(131, 56, 236, 0.03),
+    transparent
+  );
+  pointer-events: none;
+  z-index: 998;
+  animation: scanline 8s linear infinite;
+}
+
+/* Telemetry bar */
+.telemetry-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 4px;
+  height: 100%;
+  background: linear-gradient(180deg, transparent, var(--pink), transparent);
+  animation: telemetry-v 3s infinite linear;
+  z-index: 100;
+}
+
+@keyframes telemetry-v {
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(100%); }
+}
+
+/* Pixel button */
+.pixel-btn {
+  position: relative;
+  font-family: 'Press Start 2P', cursive;
+  transition: all 0.1s;
+  cursor: pointer;
+  image-rendering: pixelated;
+}
+.pixel-btn:hover { transform: translateY(-4px); }
+.pixel-btn:active { transform: translateY(2px); }
+
+/* Panel glow effects */
+.panel-pink {
+  border: 4px solid var(--pink);
+  box-shadow: 0 0 20px rgba(255,0,110,0.3), inset 0 0 10px rgba(255,0,110,0.05);
+}
+.panel-green {
+  border: 4px solid var(--green);
+  box-shadow: 0 0 20px rgba(6,255,165,0.3), inset 0 0 10px rgba(6,255,165,0.05);
+}
+.panel-blue {
+  border: 4px solid var(--blue);
+  box-shadow: 0 0 20px rgba(58,134,255,0.3), inset 0 0 10px rgba(58,134,255,0.05);
+}
+.panel-purple {
+  border: 4px solid var(--purple);
+  box-shadow: 0 0 20px rgba(131,56,236,0.3), inset 0 0 10px rgba(131,56,236,0.05);
+}
+.panel-yellow {
+  border: 4px solid var(--yellow);
+  box-shadow: 0 0 20px rgba(255,190,11,0.3), inset 0 0 10px rgba(255,190,11,0.05);
+}
+
+/* Text glow */
+.glow-pink  { text-shadow: 0 0 10px var(--pink),  0 0 20px var(--pink);  }
+.glow-green { text-shadow: 0 0 10px var(--green), 0 0 20px var(--green); }
+.glow-blue  { text-shadow: 0 0 10px var(--blue),  0 0 20px var(--blue);  }
+.glow-purple{ text-shadow: 0 0 10px var(--purple),0 0 20px var(--purple);}
+.glow-yellow{ text-shadow: 0 0 10px var(--yellow),0 0 20px var(--yellow);}
+
+/* Math block */
+.math-block {
+  background: rgba(0,0,0,0.7);
+  border: 2px solid var(--green);
+  box-shadow: 0 0 15px rgba(6,255,165,0.2), inset 0 0 15px rgba(6,255,165,0.05);
+  padding: 20px;
+  border-radius: 4px;
+  color: var(--green);
+  font-family: 'JetBrains Mono', monospace;
+  text-align: center;
+}
+
+/* Pixel data tag */
+.data-tag {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.65rem;
+  color: var(--green);
+  border: 1px solid var(--green);
+  padding: 2px 5px;
+  margin-right: 4px;
+}
+
+/* Blinking cursor */
+.blink {
+  animation: blink-cursor 1s step-end infinite;
+}
+@keyframes blink-cursor {
+  0%,100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+/* Pixel corners decoration */
+.pixel-corner {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: var(--purple);
+}
+.pixel-corner-tl { top: 0; left: 0; }
+.pixel-corner-tr { top: 0; right: 0; }
+.pixel-corner-bl { bottom: 0; left: 0; }
+.pixel-corner-br { bottom: 0; right: 0; }
+
+/* Ghost icon */
+.ghost-icon {
+  position: absolute;
+  font-size: 12rem;
+  color: rgba(131,56,236,0.04);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Shlok box */
+.shlok-box {
+  border: 4px solid var(--yellow);
+  padding: 40px;
+  border-radius: 8px;
+  position: relative;
+  background: rgba(255,190,11,0.04);
+  box-shadow: 0 0 30px rgba(255,190,11,0.2);
+}
+
+/* Slide transitions */
+.slide-enter {
+  opacity: 0;
+  transform: scale(1.05) translateX(20px);
+}
+.slide-enter-active {
+  opacity: 1;
+  transform: scale(1) translateX(0);
+  transition: all 0.5s ease;
+}
+.slide-exit {
+  opacity: 1;
+  transform: scale(1);
+}
+.slide-exit-active {
+  opacity: 0;
+  transform: scale(0.95) translateX(-20px);
+  transition: all 0.5s ease;
+}
+
+/* Tetris block animations */
+@keyframes float {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-20px) rotate(10deg); }
+}
+@keyframes scroll {
+  0% { transform: translateY(0); }
+  100% { transform: translateY(40px); }
+}
+@keyframes scanline {
+  0% { transform: translateY(-10%); }
+  100% { transform: translateY(110vh); }
+}
+@keyframes flicker {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.97; }
+}
+@keyframes glitch {
+  0%, 100% { transform: translate(0); clip-path: none; }
+  20% { transform: translate(-2px, 1px); }
+  40% { transform: translate(2px, -1px); clip-path: polygon(0 30%, 100% 30%, 100% 50%, 0 50%); }
+  60% { transform: translate(-1px, 2px); }
+  80% { transform: translate(1px, -2px); clip-path: polygon(0 60%, 100% 60%, 100% 80%, 0 80%); }
+}
+
+.animate-float { animation: float 3s ease-in-out infinite; }
+.animate-glitch { animation: glitch 2.5s infinite; }
+
+/* Recharts overrides */
+.recharts-cartesian-grid-horizontal line,
+.recharts-cartesian-grid-vertical line {
+  stroke: rgba(131,56,236,0.2) !important;
+}
